@@ -1,0 +1,614 @@
+<template>
+  <style>
+    @font-face { font-family: "NodiLabel"; src: url("assets/fonts/Pretendard-SemiBold.ttf"); font-weight: 600; }
+    @font-face { font-family: "NodiTag"; src: url("assets/fonts/Pretendard-Bold.ttf"); font-weight: 700; }
+    @font-face { font-family: "NodiSerif"; src: url("assets/fonts/NotoSerifKR-VF.ttf"); font-weight: 200 900; }
+    @font-face { font-family: "NodiPen"; src: url("assets/fonts/NanumPenScript-Regular.ttf"); }
+    #root { position: absolute; inset: 0; background: #2b241a; overflow: hidden; }
+    #stage-canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+  </style>
+  <div id="root" data-composition-id="stage" data-width="__W__" data-height="__H__" data-duration="__DUR__">
+    <canvas id="stage-canvas" width="__W__" height="__H__" data-layout-ignore role="img" aria-label="__ARIA__"></canvas>
+  </div>
+  <script>
+    (function () {
+      const tl = gsap.timeline({ paused: true });
+      tl.set({}, {}, __DUR__);
+      window.__timelines = window.__timelines || {};
+      window.__timelines["stage"] = tl;
+    })();
+  </script>
+  <script type="module">
+    import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.181.2/+esm";
+    import { embroiderText } from "./assets/js/embroidery.mjs";
+
+    // ---------- copy (edit here) ----------
+    const ITEMS = __ITEMS_JSON__;
+    const END_TITLE = __END_TITLE__, END_SUB = __END_SUB__, END_BTN = __END_BTN__;
+
+    // ---------- timing (120 BPM: beat 0.5 s, bar 2 s) ----------
+    const W = __W__, H = __H__, BAR = 2.0, N = ITEMS.length;
+    const PACE = __PACE__;      // 1 = 120 BPM; 1.5 = relaxed 80 BPM. Scene time = clip time / PACE
+    const OVER = BAR * N;      // 14 s: pull back to the overview
+    const OV_IN = OVER + 1.5;  // overview reached
+    const EC_A = OVER + 1.85, EC_B = OVER + 3.0; // camera settles on the end card
+    const DUR = OVER + 7.0;    // whole film: one bar per item, 2 s overview, 5 s end card
+    const LEAVE = 1.55;        // camera leaves an item at this local time
+    const ARRIVE = BAR - 0.12; // thread and needle reach the next patch (its stitch starts here)
+    const HOLD = 0.9;          // stitching done: everything holds still from here to LEAVE
+
+    // ---------- helpers ----------
+    function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+    const clamp01 = (x) => Math.min(1, Math.max(0, x));
+    const lin = (a, b, t) => clamp01((t - a) / (b - a));
+    const eInOut = (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
+    const eOut = (k) => 1 - Math.pow(1 - k, 3);
+    const eBack = (k, s = 2.2) => 1 + (s + 1) * Math.pow(k - 1, 3) + s * Math.pow(k - 1, 2);
+    const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+
+    function loadImg(src) {
+      return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error("img " + src)); im.src = src; });
+    }
+
+    // ---------- procedural textures ----------
+    function linenCanvas(size, seed) {
+      const r = mulberry32(seed), c = document.createElement("canvas"); c.width = c.height = size;
+      const g = c.getContext("2d"), p = size / 128;
+      g.fillStyle = "#cbbd9f"; g.fillRect(0, 0, size, size);
+      for (let i = 0; i < 128; i++) { // weft and warp tones, equally faint so neither direction stripes
+        const s = (r() - 0.5) * 2, a = 0.025 + Math.abs(s) * 0.035, col = s > 0 ? "255,248,230" : "90,70,45";
+        g.fillStyle = `rgba(${col},${a})`; g.fillRect(0, i * p + 1, size, p - 2);
+        const s2 = (r() - 0.5) * 2, a2 = 0.025 + Math.abs(s2) * 0.035, col2 = s2 > 0 ? "255,248,230" : "90,70,45";
+        g.fillStyle = `rgba(${col2},${a2})`; g.fillRect(i * p + 1, 0, p - 2, size);
+      }
+      for (let i = 0; i < 128; i++) for (let j = 0; j < 128; j++) { // plain weave: the thread on top alternates
+        const s = r(), over = (i + j) % 2;
+        g.fillStyle = over ? `rgba(250,243,224,${0.10 + s * 0.08})` : `rgba(120,100,72,${0.07 + s * 0.06})`;
+        if (over) g.fillRect(i * p + 1, j * p + 0.5, p - 2, p - 1); else g.fillRect(i * p + 0.5, j * p + 1, p - 1, p - 2);
+      }
+      g.fillStyle = "rgba(70,55,35,0.2)";
+      for (let i = 0; i < 128; i++) { g.fillRect(0, i * p, size, 1); g.fillRect(i * p, 0, 1, size); }
+      for (let k = 0; k < 40; k++) { // slubs
+        const x = r() * size, y = Math.floor(r() * 128) * p, w = 20 + r() * 70;
+        g.fillStyle = `rgba(250,242,222,${0.25 + r() * 0.2})`;
+        g.fillRect(x, y + 1, w, p - 1); g.fillRect(x - size, y + 1, w, p - 1);
+      }
+      return c;
+    }
+    function softShadowCanvas(img, blur) {
+      const pad = blur * 3, c = document.createElement("canvas");
+      c.width = img.width + pad * 2; c.height = img.height + pad * 2; const g = c.getContext("2d");
+      g.filter = `blur(${blur}px)`; g.drawImage(img, pad, pad);
+      g.filter = "none"; g.globalCompositeOperation = "source-in"; g.fillStyle = "rgb(45,32,18)"; g.fillRect(0, 0, c.width, c.height);
+      return { canvas: c, scale: c.width / img.width };
+    }
+    function cookieCanvas() { // window light: four panes with mullions, dappled by leaves; dim outside the window
+      const c = document.createElement("canvas"); c.width = c.height = 512; const g = c.getContext("2d"), r = mulberry32(99);
+      g.fillStyle = "#2a2a2a"; g.fillRect(0, 0, 512, 512);
+      g.filter = "blur(14px)"; g.fillStyle = "#ffffff";
+      const px = 70, py = 56, pw = 176, ph = 192, gap = 20;
+      for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) g.fillRect(px + i * (pw + gap), py + j * (ph + gap), pw, ph);
+      g.filter = "blur(16px)";
+      for (let k = 0; k < 24; k++) { // leaves
+        g.fillStyle = `rgba(36,36,36,${0.3 + r() * 0.4})`;
+        g.beginPath(); g.ellipse(70 + r() * 380, 50 + r() * 420, 12 + r() * 30, 7 + r() * 16, r() * 3, 0, 7); g.fill();
+      }
+      return c;
+    }
+    function spoolCanvas(hex, seed) { // wound thread: fine turns, slight cross-over, a few loose wraps
+      const r = mulberry32(seed), c = document.createElement("canvas"); c.width = 256; c.height = 256; const g = c.getContext("2d");
+      g.fillStyle = hex; g.fillRect(0, 0, 256, 256);
+      for (let y = 0; y < 256; y += 2) { g.fillStyle = r() > 0.5 ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.22)"; g.fillRect(0, y, 256, 1.2); }
+      g.strokeStyle = "rgba(255,255,255,0.10)"; g.lineWidth = 1;
+      for (let y = -256; y < 256; y += 9) { g.beginPath(); g.moveTo(0, y); g.lineTo(256, y + 26); g.stroke(); }
+      for (let k = 0; k < 4; k++) { const y = r() * 256; g.strokeStyle = "rgba(255,255,255,0.32)"; g.lineWidth = 2; g.beginPath(); g.moveTo(0, y); g.lineTo(256, y + 14 * (r() - 0.5)); g.stroke(); }
+      return c;
+    }
+    function textCanvas(w, h, draw) { const c = document.createElement("canvas"); c.width = w; c.height = h; draw(c.getContext("2d"), w, h); return c; }
+    // woven fabric label: twill cloth, folded edge, red running stitch, text woven in thread -> { color, height } (for a bump map)
+    function fabricTag(w, h, seed, drawText) {
+      const r = mulberry32(seed), x0 = 26, y0 = 22, pw = w - 52, ph = h - 46, rad = 12;
+      const shape = (g, inset = 0) => { g.beginPath(); g.roundRect(x0 + inset, y0 + inset, pw - inset * 2, ph - inset * 2, Math.max(2, rad - inset)); };
+      // text, drawn once, then given a thread grain
+      const txt = textCanvas(w, h, (g) => drawText(g, w, h));
+      const tg = txt.getContext("2d"); tg.globalCompositeOperation = "source-atop";
+      for (let y = 0; y < h; y += 3) { tg.fillStyle = r() > 0.5 ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.18)"; tg.fillRect(0, y, w, 1.5); }
+      tg.globalCompositeOperation = "source-over";
+      // stitch path: dashes along an inset rectangle
+      const ins = 17, sx = x0 + ins, sy = y0 + ins, sw = pw - ins * 2, sh = ph - ins * 2, dash = 15, gap = 8, segs = [];
+      const side = (ax, ay, bx, by) => { const len = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / len, uy = (by - ay) / len;
+        for (let d = 4; d + dash < len; d += dash + gap) segs.push([ax + ux * d, ay + uy * d, ax + ux * (d + dash), ay + uy * (d + dash)]); };
+      side(sx, sy, sx + sw, sy); side(sx + sw, sy, sx + sw, sy + sh); side(sx + sw, sy + sh, sx, sy + sh); side(sx, sy + sh, sx, sy);
+      const color = textCanvas(w, h, (g) => {
+        g.save(); g.shadowColor = "rgba(40,28,12,0.5)"; g.shadowBlur = 14; g.shadowOffsetY = 6; g.fillStyle = "#efe4cc"; shape(g); g.fill(); g.restore();
+        g.save(); shape(g); g.clip();
+        for (let k = -h; k < w + h; k += 5) { // twill ribs
+          g.strokeStyle = `rgba(255,251,238,${0.45 + r() * 0.25})`; g.lineWidth = 1.7; g.beginPath(); g.moveTo(k, y0); g.lineTo(k - ph * 0.55, y0 + ph); g.stroke();
+          g.strokeStyle = `rgba(130,106,74,${0.28 + r() * 0.14})`; g.lineWidth = 1; g.beginPath(); g.moveTo(k + 2.6, y0); g.lineTo(k + 2.6 - ph * 0.55, y0 + ph); g.stroke();
+        }
+        for (let y = y0; y < y0 + ph; y += 3) { g.fillStyle = `rgba(120,98,66,${0.04 + r() * 0.05})`; g.fillRect(x0, y, pw, 1); }
+        g.lineWidth = 11; g.strokeStyle = "rgba(130,104,70,0.42)"; shape(g); g.stroke(); // folded hem
+        g.lineWidth = 2; g.strokeStyle = "rgba(255,250,235,0.6)"; shape(g, 6); g.stroke();
+        g.restore();
+        g.lineCap = "round";
+        for (const [ax, ay, bx, by] of segs) {
+          g.strokeStyle = "#a82c24"; g.lineWidth = 4.4; g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke();
+          g.strokeStyle = "rgba(255,190,175,0.65)"; g.lineWidth = 1.4; g.beginPath(); g.moveTo(ax + 1, ay - 1); g.lineTo(bx - 1, by - 1); g.stroke();
+          g.fillStyle = "rgba(70,48,24,0.45)"; for (const [hx, hy] of [[ax, ay], [bx, by]]) { g.beginPath(); g.arc(hx, hy, 1.7, 0, 7); g.fill(); }
+        }
+        g.drawImage(txt, 0, 0);
+      });
+      const height = textCanvas(w, h, (g) => {
+        g.fillStyle = "#000"; g.fillRect(0, 0, w, h);
+        g.filter = "blur(3px)"; g.fillStyle = "#5a5a5a"; shape(g); g.fill();
+        g.filter = "blur(2px)"; g.lineWidth = 7; g.strokeStyle = "#7a7a7a"; shape(g, 3); g.stroke();
+        g.filter = "blur(1px)"; g.lineCap = "round"; g.strokeStyle = "#b0b0b0"; g.lineWidth = 4.4;
+        for (const [ax, ay, bx, by] of segs) { g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke(); }
+        g.globalCompositeOperation = "lighten"; g.globalAlpha = 0.9; g.drawImage(txt, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = "source-over";
+        g.filter = "none";
+      });
+      // text drawn into the height map is dark ink; lift it so letters read as raised thread
+      const hd = height.getContext("2d"), td = txt.getContext("2d").getImageData(0, 0, w, h).data, H2 = hd.getImageData(0, 0, w, h);
+      for (let i = 0; i < td.length; i += 4) if (td[i + 3] > 40) { const v = Math.min(255, H2.data[i] + 70 * (td[i + 3] / 255)); H2.data[i] = H2.data[i + 1] = H2.data[i + 2] = v; }
+      hd.putImageData(H2, 0, 0);
+      return { color, height };
+    }
+    function labelTag(label, tag, seed) {
+      return fabricTag(768, 320, seed, (g) => {
+        g.textAlign = "center"; g.textBaseline = "middle";
+        let fs = 54; g.font = `600 ${fs}px NodiLabel`;
+        while (g.measureText(label).width > 590 && fs > 30) { fs -= 2; g.font = `600 ${fs}px NodiLabel`; }
+        g.fillStyle = "#23232b"; g.fillText(label, 384, 132);
+        g.font = "700 36px NodiTag"; g.fillStyle = "#a82c24"; if ("letterSpacing" in g) g.letterSpacing = "3px";
+        g.fillText(tag, 384, 214);
+      });
+    }
+    function texFrom(canvasOrImg, srgb = true) {
+      const t = new THREE.Texture(canvasOrImg); t.needsUpdate = true; t.anisotropy = 8;
+      if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t;
+    }
+
+    // reveal: discard fragments past a moving edge (diag = satin-stitch sweep, lr = left to right)
+    function revealable(mat, mode) {
+      const u = { value: 0 }; mat.userData.reveal = u;
+      mat.onBeforeCompile = (sh) => {
+        sh.uniforms.uReveal = u;
+        const k = mode === "diag" ? "(ruv.x * 0.72 + (1.0 - ruv.y) * 0.28)" : "ruv.x";
+        sh.fragmentShader = "uniform float uReveal;\n" + sh.fragmentShader.replace(
+          "#include <alphatest_fragment>",
+          `#include <alphatest_fragment>
+           { vec2 ruv = vMapUv; float jag = (fract(ruv.y * 34.0) - 0.5) * 0.035;
+             if (${k} + jag > uReveal * 1.08 - 0.04) discard; }`);
+      };
+      mat.customProgramCacheKey = () => "reveal-" + mode;
+      return mat;
+    }
+
+    // ---------- renderer ----------
+    const canvas = document.getElementById("stage-canvas");
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#2b241a");
+    scene.fog = new THREE.Fog("#7d6c52", 12, 34);
+    const camera = new THREE.PerspectiveCamera(30, W / H, 0.1, 200);
+
+    // post: tilt-shift depth of field around the focus line, warm vignette
+    const rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, samples: 4 });
+    const postMat = new THREE.ShaderMaterial({
+      uniforms: { tDiffuse: { value: rt.texture }, uFocus: { value: 0.5 }, uBand: { value: 0.11 }, uMax: { value: 18 }, uVig: { value: 1.2 }, uRes: { value: new THREE.Vector2(W, H) } },
+      vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
+      fragmentShader: `
+        uniform sampler2D tDiffuse; uniform float uFocus, uBand, uMax, uVig; uniform vec2 uRes; varying vec2 vUv;
+        void main(){
+          float d = abs(vUv.y - uFocus);
+          float b = clamp((d - uBand) / 0.30, 0.0, 1.0);
+          float r = b * b * uMax;
+          vec4 acc = vec4(0.0);
+          for (int i = 0; i < 36; i++) {
+            float a = float(i) * 2.39996; float rr = sqrt((float(i) + 0.5) / 36.0);
+            acc += texture2D(tDiffuse, vUv + vec2(cos(a), sin(a)) * rr * r / uRes);
+          }
+          vec4 col = acc / 36.0;
+          vec2 q = (vUv - 0.5) * vec2(0.85, 1.0);
+          col.rgb *= max(0.0, 1.0 - dot(q, q) * uVig);
+          col.rgb *= vec3(1.03, 1.0, 0.94);
+          gl_FragColor = vec4(col.rgb, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+      depthTest: false, depthWrite: false,
+    });
+    const postScene = new THREE.Scene();
+    const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+
+    // ---------- layout: the patches sit on a half ring and face its centre ----------
+    const DPHI = (Math.min(25, 150 / Math.max(1, N - 1)) * Math.PI) / 180;
+    const R = Math.max(13.3, 5.76 / (2 * Math.sin(DPHI / 2))), RK = R / 13.3; // RK scales the wide shots
+    const PHI = ITEMS.map((_, i) => (i - (N - 1) / 2) * DPHI);
+    const sway = (i, a, b) => (i === 0 || i === N - 1 ? 0 : i % 2 ? -a : b);
+    const YAW = ITEMS.map((_, i) => sway(i, 0.05, 0.055));
+    const CAMYAW = ITEMS.map((_, i) => (i === N - 1 ? 0 : i % 2 ? -0.04 : 0.045));
+    // item-local layout: patch on the left, embroidered title and paper label on the right (+x points to the next item, +z to the centre)
+    const L = { px: -1.2, pz: -0.05, pw: 2.0, tx: 1.3, tz: -0.42, lx: 1.3, lz: 0.42 };
+    const E = V3(0, 0, 3.5 * RK); // end-card spot, in front of the ring
+    const ES = 1.25;         // end-card scale
+    const rotY = (v, a) => v.clone().applyAxisAngle(V3(0, 1, 0), a);
+    const ringPoint = (phi, x = 0, z = 0) => V3(R * Math.sin(phi), 0, -R * Math.cos(phi)).add(rotY(V3(x, 0, z), -phi));
+    const items = [];
+    let threadSegs = [], introSeg = null, needle = null, needleLine = null, wave = null, ecWave = null, spot = null, hemi = null, ready = false;
+    const ec = {}; // end-card meshes
+    const scissorsList = [];
+
+    function makeScissors(steel, brass) {
+      const g = new THREE.Group(), halves = [];
+      for (const s of [-1, 1]) {
+        const h = new THREE.Group();
+        const bg = new THREE.BoxGeometry(0.085, 0.026, 1.05); bg.translate(0, 0, -0.525);
+        const p = bg.attributes.position;
+        for (let i = 0; i < p.count; i++) { const k = -p.getZ(i) / 1.05; p.setX(i, p.getX(i) * (1 - 0.8 * k) + s * 0.022 * (1 - k)); }
+        bg.computeVertexNormals();
+        const blade = new THREE.Mesh(bg, steel); blade.position.y = s > 0 ? 0.028 : 0.0;
+        const shank = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.03, 0.34), brass); shank.position.set(-s * 0.05, 0.012, 0.18); shank.rotation.y = s * 0.28;
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.038, 12, 36), brass); ring.rotation.x = Math.PI / 2; ring.position.set(-s * 0.17, 0.02, 0.5);
+        h.add(blade, shank, ring); g.add(h); halves.push({ h, s });
+      }
+      const screw = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.08, 16), brass); screw.position.y = 0.03; g.add(screw);
+      g.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
+      g.userData.open = (a) => halves.forEach(({ h, s }) => (h.rotation.y = s * a * 0.5));
+      g.position.y = 0.03;
+      return g;
+    }
+
+    async function build() {
+      await Promise.all([
+        document.fonts.load("600 50px NodiLabel", "노디의 활동 무대"),
+        document.fonts.load("700 34px NodiTag", "ULSAN"),
+        document.fonts.load("800 138px NodiSerif", END_TITLE),
+        document.fonts.load("100px NodiPen", END_SUB),
+      ]);
+      const imgs = await Promise.all(ITEMS.map((it) => loadImg(it.img)));
+
+      // cloth
+      const linen = linenCanvas(1024, 7);
+      const lt = texFrom(linen); lt.wrapS = lt.wrapT = THREE.RepeatWrapping; lt.repeat.set(54, 54); lt.anisotropy = 16;
+      const lb = new THREE.Texture(linen); lb.needsUpdate = true; lb.wrapS = lb.wrapT = THREE.RepeatWrapping; lb.repeat.set(54, 54); lb.anisotropy = 16;
+      const clothGeo = new THREE.PlaneGeometry(110, 110, 110, 110); clothGeo.rotateX(-Math.PI / 2);
+      const pos = clothGeo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), z = pos.getZ(i);
+        pos.setY(i, Math.sin(x * 0.21 + z * 0.13) * 0.05 + Math.sin(z * 0.37 - x * 0.08) * 0.04 - 0.06);
+      }
+      clothGeo.computeVertexNormals();
+      const cloth = new THREE.Mesh(clothGeo, new THREE.MeshStandardMaterial({ map: lt, bumpMap: lb, bumpScale: 1.4, roughness: 0.95, color: "#ffffff" }));
+      cloth.receiveShadow = true; scene.add(cloth);
+
+      // lights: a low ambient fill and one window-light spot that follows the camera's subject
+      hemi = new THREE.HemisphereLight("#ffeccc", "#4d3e2a", 0.55); scene.add(hemi);
+      spot = new THREE.SpotLight("#ffe2b8", 5.0, 0, 0.55, 0.5, 0);
+      spot.castShadow = true; spot.shadow.mapSize.set(4096, 4096); spot.shadow.bias = -0.0004; spot.shadow.radius = 4;
+      spot.shadow.camera.near = 2; spot.shadow.camera.far = 140;
+      spot.map = texFrom(cookieCanvas());
+      scene.add(spot, spot.target);
+
+      // items
+      for (let i = 0; i < N; i++) {
+        const it = ITEMS[i], img = imgs[i];
+        const g = new THREE.Group(); g.position.copy(ringPoint(PHI[i])); g.rotation.y = -PHI[i] + YAW[i]; scene.add(g);
+        const pw = L.pw, ph = pw * img.height / img.width;
+        const pMat = revealable(new THREE.MeshStandardMaterial({ map: texFrom(img), bumpMap: texFrom(img, false), bumpScale: 2.2, roughness: 0.7, transparent: true, alphaTest: 0.05 }), "diag");
+        const patch = new THREE.Mesh(new THREE.PlaneGeometry(pw, ph), pMat);
+        patch.rotation.x = -Math.PI / 2; patch.position.set(L.px, 0.03, L.pz); patch.receiveShadow = true; g.add(patch);
+        const sh = softShadowCanvas(img, 9);
+        const sMat = revealable(new THREE.MeshBasicMaterial({ map: texFrom(sh.canvas), transparent: true, opacity: 0.55, depthWrite: false }), "diag");
+        const shadow = new THREE.Mesh(new THREE.PlaneGeometry(pw * sh.canvas.width / img.width, ph * sh.canvas.height / img.height), sMat);
+        shadow.rotation.x = -Math.PI / 2; shadow.position.set(L.px + 0.035, 0.012, L.pz + 0.06); g.add(shadow);
+
+        // A: embroidered lettering sewn straight onto the cloth
+        const emb = embroiderText(it.title, { font: "600 {fs}px NodiLabel", size: 140, maxW: 900, w: 1024, h: 256, fill: "#222a5a", border: "#12162e", borderW: 3, edge: "#f6eddb", edgeW: 5, pitch: 7, seed: i + 1, light2D: 0.55 });
+        const tMat = revealable(new THREE.MeshStandardMaterial({ map: texFrom(emb.color), bumpMap: texFrom(emb.height, false), bumpScale: 4.0, roughness: 0.55, transparent: true, alphaTest: 0.05 }), "lr");
+        const title = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 0.625), tMat);
+        title.rotation.x = -Math.PI / 2; title.position.set(L.tx, 0.025, L.tz); title.receiveShadow = true; g.add(title);
+
+        const lt2 = labelTag(it.label, it.tag, 11 + i * 7);
+        const lMat = new THREE.MeshStandardMaterial({ map: texFrom(lt2.color), bumpMap: texFrom(lt2.height, false), bumpScale: 5.0, roughness: 0.88, transparent: true, depthWrite: false });
+        const labelPivot = new THREE.Group(); labelPivot.position.set(L.lx, 0.04, L.lz); g.add(labelPivot);
+        const label = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 0.73), lMat);
+        label.rotation.x = -Math.PI / 2; label.receiveShadow = true; labelPivot.add(label);
+        const labelYaw = (i % 2 ? 1 : -1) * 0.045;
+
+        g.updateMatrixWorld(true);
+        items.push({ g, pMat, sMat, tMat, lMat, labelPivot, labelYaw, pw, ph,
+          left: g.localToWorld(V3(L.px - pw / 2 - 0.2, 0.02, L.pz)),
+          right: g.localToWorld(V3(L.tx + 1.4, 0.02, L.lz + 0.15)) });
+      }
+
+      // thread: one segment per transition, dipping toward the centre between patches
+      const threadMat = new THREE.MeshStandardMaterial({ color: "#2a2f4a", roughness: 0.6 });
+      const mkSeg = (curve) => {
+        const geo = new THREE.TubeGeometry(curve, 160, 0.011, 6, false);
+        const m = new THREE.Mesh(geo, threadMat); scene.add(m);
+        return { curve, mesh: m, total: geo.index.count };
+      };
+      const it0 = items[0].g;
+      introSeg = mkSeg(new THREE.CubicBezierCurve3(it0.localToWorld(V3(-5.2, 0.02, 2.6)), it0.localToWorld(V3(-4.0, 0.02, 1.4)), it0.localToWorld(V3(-3.2, 0.02, 0.2)), items[0].left.clone()));
+      for (let i = 0; i < N - 1; i++) {
+        const a = items[i].right, b = items[i + 1].left, mid = (PHI[i] + PHI[i + 1]) / 2;
+        const inward = V3(-Math.sin(mid), 0, Math.cos(mid)), tang = V3(Math.cos(mid), 0, Math.sin(mid));
+        threadSegs.push(mkSeg(new THREE.CubicBezierCurve3(a.clone(), a.clone().addScaledVector(inward, 1.5).addScaledVector(tang, 0.6),
+          b.clone().addScaledVector(inward, 1.2).addScaledVector(tang, -0.9), b.clone())));
+      }
+
+      // the yellow wave thread sewn along the front of the ring in the overview
+      const wpts = [];
+      for (let k = 0; k <= 600; k++) {
+        const ph = ((-82 + (164 * k) / 600) * Math.PI) / 180, rr = R - 1.75 + 0.22 * Math.sin(ph * 60);
+        wpts.push(V3(rr * Math.sin(ph), 0.04, -rr * Math.cos(ph)));
+      }
+      const yarn = new THREE.MeshStandardMaterial({ color: "#f2c230", roughness: 0.55 });
+      const wGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(wpts), 1200, 0.055, 7, false);
+      wave = { mesh: new THREE.Mesh(wGeo, yarn), total: wGeo.index.count }; wave.mesh.castShadow = true; scene.add(wave.mesh);
+
+      // needle + its thread tail
+      needle = new THREE.Group();
+      const steel = new THREE.MeshStandardMaterial({ color: "#dfe3e8", metalness: 0.35, roughness: 0.28 });
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.0, 12), steel); shaft.position.y = 0.55;
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.1, 12), steel); tip.rotation.x = Math.PI; tip.position.y = 0.0;
+      const eye = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.007, 8, 16), steel); eye.position.y = 1.08;
+      needle.add(shaft, tip, eye); needle.traverse((o) => (o.castShadow = true));
+      needle.rotation.z = 0.42; needle.rotation.x = -0.25; scene.add(needle);
+      needle.userData.eye = eye;
+      needleLine = new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(V3(0, 0, 0), V3(0, 1, 0)), 1, 0.008, 5), threadMat);
+      scene.add(needleLine);
+
+      // ---------- props ----------
+      const r = mulberry32(2025);
+      const spoolColors = ["#e5399a", "#3fa9e5", "#f7c631", "#7e4fd6", "#27b5a6", "#f26b3a", "#7dc242", "#c0392b"];
+      const wood = new THREE.MeshStandardMaterial({ color: "#c08a55", roughness: 0.55 });
+      const brass = new THREE.MeshStandardMaterial({ color: "#e0b24c", metalness: 0.55, roughness: 0.3 });
+      const castAll = (o) => o.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
+      const mkSpool = (col, seed, lying) => {
+        const o = new THREE.Group(), tex = texFrom(spoolCanvas(col, seed)), bump = texFrom(spoolCanvas("#808080", seed), false);
+        const body = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.46, 40), new THREE.MeshStandardMaterial({ map: tex, bumpMap: bump, bumpScale: 1.5, roughness: 0.45 }));
+        const capA = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.07, 40), wood); capA.position.y = 0.265;
+        const capB = capA.clone(); capB.position.y = -0.265;
+        const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.08, 16), new THREE.MeshStandardMaterial({ color: "#3a2a1a" })); hole.position.y = 0.27;
+        o.add(body, capA, capB, hole);
+        if (lying) { o.rotation.z = Math.PI / 2; o.position.y = 0.33; } else o.position.y = 0.3;
+        castAll(o); return o;
+      };
+      const mkCushion = (seed) => {
+        const o = new THREE.Group(), rr = mulberry32(seed);
+        const ball = new THREE.Mesh(new THREE.SphereGeometry(0.5, 32, 20), new THREE.MeshStandardMaterial({ color: "#c8243a", roughness: 0.75 }));
+        ball.scale.y = 0.82; o.add(ball);
+        for (let p = 0; p < 8; p++) {
+          const a = rr() * 6.28, el = 0.4 + rr() * 0.9, dir = V3(Math.cos(a) * Math.cos(el), Math.sin(el), Math.sin(a) * Math.cos(el));
+          const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.32, 6), steel);
+          pin.position.copy(dir.clone().multiplyScalar(0.55)); pin.lookAt(dir.clone().multiplyScalar(2)); pin.rotateX(Math.PI / 2);
+          const head = new THREE.Mesh(new THREE.SphereGeometry(0.04, 12, 8), new THREE.MeshStandardMaterial({ color: spoolColors[p % 8], roughness: 0.3 }));
+          head.position.copy(dir.clone().multiplyScalar(0.72)); o.add(pin, head);
+        }
+        o.position.y = 0.38; castAll(o); return o;
+      };
+      const mkThimble = () => {
+        const o = new THREE.Group(), pts = [];
+        for (let s = 0; s <= 10; s++) pts.push(new THREE.Vector2(0.17 - 0.04 * (s / 10) ** 2, s * 0.034));
+        o.add(new THREE.Mesh(new THREE.LatheGeometry(pts, 32), brass));
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.13, 24, 12, 0, 6.29, 0, 1.4), brass); cap.position.y = 0.33; o.add(cap);
+        castAll(o); return o;
+      };
+      const mkButton = () => {
+        const o = new THREE.Group();
+        o.add(new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.05, 32), new THREE.MeshStandardMaterial({ color: r() > 0.5 ? "#f4ecdc" : "#f26b3a", roughness: 0.45 })));
+        for (let h = 0; h < 4; h++) {
+          const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.06, 10), new THREE.MeshStandardMaterial({ color: "#4a3a2a" }));
+          hole.position.set((h % 2 ? 1 : -1) * 0.05, 0.002, (h < 2 ? 1 : -1) * 0.05); o.add(hole);
+        }
+        o.rotation.y = r() * 3; castAll(o); return o;
+      };
+      const put = (o, p, yaw = 0) => { o.position.x = p.x; o.position.z = p.z; o.rotation.y += yaw; scene.add(o); return o; };
+
+      // foreground props in each shot: spools and thimbles front-left, scissors front-right on the odd items (they pass the lens as the camera moves on)
+      for (let i = 0; i < N; i++) {
+        const g = items[i].g;
+        if (i % 2 === 0) {
+          const o = i === 2 ? mkThimble() : mkSpool(spoolColors[(i * 3 + 1) % 8], 40 + i, i === 4);
+          put(o, g.localToWorld(V3(-2.7, 0, 1.85)), r() * 2);
+        } else {
+          const sc = makeScissors(steel, brass); sc.userData.item = i;
+          put(sc, g.localToWorld(V3(3.75, 0, 1.45)), -PHI[i] + 0.9);
+          sc.userData.open(0.55); scissorsList.push(sc);
+        }
+      }
+      // end-card corners
+      put(mkSpool("#7e4fd6", 71, false), E.clone().add(V3(-7.9, 0, -4.1)));
+      put(mkSpool("#27b5a6", 72, true), E.clone().add(V3(8.1, 0, -4.0)), 0.5);
+      put(mkSpool("#f7c631", 73, false), E.clone().add(V3(7.7, 0, 3.6)));
+      put(mkCushion(74), E.clone().add(V3(-7.6, 0, 3.6)));
+      put(mkThimble(), E.clone().add(V3(-5.4, 0, -4.5)));
+      const ecSc = makeScissors(steel, brass); ecSc.userData.open(0.3); put(ecSc, E.clone().add(V3(5.3, 0, 4.1)), 2.2);
+
+      // scattered props: outside the items, the camera corridor and the end card
+      const blocked = (x, z, rad) => {
+        for (const it of items) {
+          const lp = it.g.worldToLocal(V3(x, 0, z));
+          if (lp.x > -2.6 - rad && lp.x < 3.0 + rad && lp.z > -1.2 - rad && lp.z < 4.8 + rad) return true;
+        }
+        const rr = Math.hypot(x, z), ang = Math.atan2(x, -z);
+        if (rr > R - 5.8 && rr < R - 2.4 && Math.abs(ang) < 1.55) return true;
+        if (Math.abs(x - E.x) < 9.2 && z > E.z - 5.6 && z < E.z + 5.4) return true;
+        return false;
+      };
+      let placed = 0;
+      for (let k = 0; k < 600 && placed < Math.round(34 * RK * RK); k++) {
+        const ang = (r() - 0.5) * 4.0, rr = (3 + r() * 19) * RK, x = rr * Math.sin(ang), z = -rr * Math.cos(ang);
+        if (blocked(x, z, 0.4)) continue;
+        const kind = placed % 5;
+        const o = kind === 0 || kind === 3 ? mkSpool(spoolColors[Math.floor(r() * 8)], 100 + placed, kind === 3) : kind === 1 ? (r() > 0.5 ? mkCushion(200 + placed) : mkThimble()) : mkButton();
+        put(o, V3(x, 0, z), r() * 3); placed++;
+      }
+
+      // ---------- end card, laid on the cloth in front of the ring ----------
+      const flat = (mesh, x, z, y = 0.03) => { mesh.rotation.x = -Math.PI / 2; mesh.scale.setScalar(ES); mesh.position.copy(E).add(V3(x * ES, y, z * ES)); mesh.receiveShadow = true; scene.add(mesh); return mesh; };
+      const et = embroiderText(END_TITLE, { font: "800 {fs}px NodiSerif", size: 138, maxW: 900, w: 1000, h: 240, fill: "#222a5a", border: "#12162e", borderW: 6, edge: "#f6eddb", edgeW: 9, pitch: 5, seed: 21, light2D: 0.55 });
+      ec.tMat = revealable(new THREE.MeshStandardMaterial({ map: texFrom(et.color), bumpMap: texFrom(et.height, false), bumpScale: 4.0, roughness: 0.55, transparent: true, alphaTest: 0.05 }), "lr");
+      flat(new THREE.Mesh(new THREE.PlaneGeometry(6.0, 1.44), ec.tMat), 0, -3.25);
+      const subC = textCanvas(1024, 256, (g) => { g.font = "150px NodiPen"; g.fillStyle = "#c0392b"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(END_SUB, 512, 136); });
+      ec.sMat = new THREE.MeshStandardMaterial({ map: texFrom(subC), transparent: true, roughness: 0.9, depthWrite: false, opacity: 0 });
+      ec.sub = flat(new THREE.Mesh(new THREE.PlaneGeometry(4.6, 1.15), ec.sMat), 0, -2.05); ec.sub.rotation.z = 0.035;
+      const ewp = []; for (let k = 0; k <= 120; k++) { const x = -2.2 + (4.4 * k) / 120; ewp.push(E.clone().add(V3(x * ES, 0.05, (-1.42 + 0.09 * Math.sin(x * 4.6)) * ES))); }
+      const ewGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ewp), 300, 0.05, 7, false);
+      ecWave = { mesh: new THREE.Mesh(ewGeo, yarn), total: ewGeo.index.count }; ecWave.mesh.castShadow = true; scene.add(ecWave.mesh);
+      ec.rows = ITEMS.map((it, i) => {
+        const c = textCanvas(1024, 128, (g) => {
+          g.textBaseline = "middle"; g.font = "700 50px NodiTag"; g.fillStyle = "#b8322a"; g.fillText(String(i + 1).padStart(2, "0"), 6, 68);
+          g.font = "700 80px NodiTag"; g.fillStyle = "#1f2442"; g.fillText(it.title, 96, 66);
+          if (it.en) { const w = g.measureText(it.title).width; g.font = "600 40px NodiLabel"; g.fillStyle = "#6b5d48"; if ("letterSpacing" in g) g.letterSpacing = "2px"; g.fillText(it.en, 92 + w + 22, 72); }
+        });
+        const m = new THREE.MeshStandardMaterial({ map: texFrom(c), transparent: true, roughness: 0.9, depthWrite: false, opacity: 0 });
+        const half = Math.ceil(N / 2), col = i < half ? 0 : 1, j = i < half ? i : i - half;
+        const mesh = flat(new THREE.Mesh(new THREE.PlaneGeometry(4.0, 0.5), m), (col ? 0.55 : -3.95) + 2.0, -0.62 + j * 0.62);
+        return { m, mesh, x0: mesh.position.x };
+      });
+      const btnC = fabricTag(900, 220, 5, (g, w, h) => { g.font = "700 76px NodiTag"; g.fillStyle = "#1f2442"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(END_BTN, w / 2, h / 2 + 2); });
+      ec.bMat = new THREE.MeshStandardMaterial({ map: texFrom(btnC.color), bumpMap: texFrom(btnC.height, false), bumpScale: 5.0, roughness: 0.88, transparent: true, depthWrite: false, opacity: 0 });
+      ec.btnPivot = new THREE.Group(); ec.btnPivot.position.copy(E).add(V3(0, 0.05, 2.25 * ES)); scene.add(ec.btnPivot);
+      const btn = new THREE.Mesh(new THREE.PlaneGeometry(3.5, 0.855), ec.bMat); btn.rotation.x = -Math.PI / 2; btn.receiveShadow = true; ec.btnPivot.add(btn);
+      ready = true;
+    }
+
+    // ---------- time -> state ----------
+    function itemParams(i, u) {
+      // the camera drifts while the needle works, then stops dead once the title is sewn (HOLD) until it leaves
+      const s = i % 2 ? -1 : 1, uc = Math.min(Math.max(u, 0), HOLD);
+      return { phi: PHI[i], D: 6.1 - 0.35 * eOut(uc / HOLD), el: ((39 + (i % 2 ? 2 : -1)) * Math.PI) / 180, yaw: CAMYAW[i], tx: 0.22 + 0.2 * (uc / HOLD - 0.5) * s, bob: 0 };
+    }
+    function camFromParams(p) {
+      const tgt = ringPoint(p.phi, p.tx, 0.05);
+      const pos = tgt.clone().add(rotY(V3(0, p.D * Math.sin(p.el), p.D * Math.cos(p.el)), -p.phi + p.yaw));
+      pos.y += p.bob;
+      return { pos, tgt };
+    }
+    const mixP = (a, b, k) => { const o = {}; for (const key in a) o[key] = a[key] + (b[key] - a[key]) * k; return o; };
+    const OVK = RK * Math.max(0.7, (Math.sin(Math.abs(PHI[0])) + 0.3) / (Math.sin((75 * Math.PI) / 180) + 0.3)); // fewer items -> a closer overview
+    const OV_POS = V3(0, 26.5 * OVK, 14.5 * OVK), OV_TGT = V3(0, 0, -6.6 * OVK);
+    const EC_TGT = E.clone().add(V3(0, 0, -0.25)), EC_POS = EC_TGT.clone().add(V3(0, 13.4, 6.8));
+    function cameraAt(t) {
+      if (t < OVER) {
+        const i = Math.min(N - 1, Math.max(0, Math.floor(t / BAR))), u = t - i * BAR;
+        if (u < LEAVE || i === N - 1) return { ...camFromParams(itemParams(i, u)), ov: 0, ec: 0 };
+        const k = eInOut(lin(LEAVE, BAR, u)), p = mixP(itemParams(i, u), itemParams(i + 1, 0), k);
+        p.bob = Math.sin(Math.PI * k) * 0.35;
+        return { ...camFromParams(p), ov: 0, ec: 0 };
+      }
+      if (t < EC_A) {
+        const a = camFromParams(itemParams(N - 1, t - (N - 1) * BAR)), k = eInOut(lin(OVER, OV_IN, t));
+        const drift = V3(Math.sin((t - OV_IN) * 0.6) * 0.4 * lin(OV_IN - 0.3, EC_A, t), 0, 0);
+        return { pos: a.pos.lerp(OV_POS.clone().add(drift), k), tgt: a.tgt.lerp(OV_TGT, k), ov: k, ec: 0 };
+      }
+      const k = eInOut(lin(EC_A, EC_B, t)), push = 1 - 0.022 * lin(EC_B, DUR, t);
+      const ecPos = EC_TGT.clone().add(EC_POS.clone().sub(EC_TGT).multiplyScalar(push));
+      const ovPos = OV_POS.clone().add(V3(Math.sin((EC_A - OV_IN) * 0.6) * 0.4, 0, 0));
+      return { pos: ovPos.lerp(ecPos, k), tgt: OV_TGT.clone().lerp(EC_TGT, k), ov: 1 - k, ec: k };
+    }
+
+    function needleAt(t) {
+      const i = Math.min(N - 1, Math.max(0, Math.floor((t + 0.12) / BAR))), u = t - i * BAR, it = items[i];
+      const loc = (x, z) => it.g.localToWorld(V3(x, 0, z));
+      const bob = (k, n) => 0.03 + 0.22 * Math.abs(Math.sin(k * Math.PI * n));
+      if (u < 0.42) {
+        const k = lin(-0.12, 0.42, u);
+        const p = loc(L.px - it.pw / 2 + it.pw * k, L.pz + it.ph * (0.3 - 0.6 * k)); p.y = bob(k, 9); return p;
+      }
+      if (u < 0.46) { const k = lin(0.42, 0.46, u); const p = loc(L.px + it.pw / 2, L.pz - it.ph * 0.3).lerp(loc(L.tx - 1.05, L.tz), k); p.y = 0.25; return p; }
+      if (u < 0.86) { const k = lin(0.46, 0.86, u); const p = loc(L.tx - 1.05 + 2.1 * k, L.tz); p.y = bob(k, 6); return p; }
+      if (u < LEAVE || i === N - 1) { const k = eOut(lin(0.86, 1.02, u)); const p = loc(L.tx + 1.05, L.tz).lerp(it.right.clone(), k); p.y = 0.28 - 0.1 * k; return p; }
+      const k = eInOut(lin(LEAVE, ARRIVE, u)); const p = threadSegs[i].curve.getPointAt(k); p.y = 0.18 + Math.sin(Math.PI * k) * 0.35; return p;
+    }
+
+    function threadTip(t) { // world point where the laid thread currently ends
+      const i = Math.min(N - 1, Math.max(0, Math.floor((t + 0.12) / BAR))), u = t - i * BAR;
+      if (i < N - 1 && u >= LEAVE) return threadSegs[i].curve.getPointAt(eInOut(lin(LEAVE, ARRIVE, u)));
+      if (u >= 0.86) return items[i].right.clone();
+      return items[i].left.clone();
+    }
+
+    const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3();
+    function renderAt(t) {
+      if (!ready) return;
+      // items
+      for (let i = 0; i < N; i++) {
+        const it = items[i], u = t - i * BAR;
+        const pr = eOut(lin(-0.12, 0.42, u));
+        it.pMat.userData.reveal.value = pr; it.sMat.userData.reveal.value = pr;
+        it.tMat.userData.reveal.value = lin(0.46, 0.86, u);
+        const lk = lin(0.96, 1.26, u);
+        it.labelPivot.visible = lk > 0;
+        const s = lk > 0 ? 0.5 + 0.5 * eBack(lk) : 0.001;
+        it.labelPivot.scale.set(s, s, s);
+        it.labelPivot.rotation.y = it.labelYaw + (1 - eOut(lk)) * 0.25;
+        it.lMat.opacity = clamp01(lk * 3);
+      }
+      // scissors snip as the camera passes
+      for (const sc of scissorsList) {
+        const u = t - sc.userData.item * BAR, k = lin(1.6, 1.72, u) - lin(1.72, 1.86, u);
+        sc.userData.open(0.55 - 0.5 * k);
+      }
+      // thread segments
+      introSeg.mesh.geometry.setDrawRange(0, introSeg.total);
+      threadSegs.forEach((sg, i) => {
+        const u = t - i * BAR, k = u < LEAVE ? 0 : eInOut(lin(LEAVE, ARRIVE, u));
+        const cnt = Math.floor(k * 160) * 6 * 6;
+        sg.mesh.visible = cnt > 0; sg.mesh.geometry.setDrawRange(0, cnt);
+      });
+      const wk = eInOut(lin(OVER + 0.3, OV_IN + 0.3, t));
+      wave.mesh.visible = wk > 0; wave.mesh.geometry.setDrawRange(0, Math.floor(wk * 1200) * 7 * 6);
+      // end card
+      const T0 = OVER; // end-card beats, relative to the overview
+      ec.tMat.userData.reveal.value = lin(T0 + 2.45, T0 + 3.15, t);
+      const sk = lin(T0 + 3.1, T0 + 3.38, t); ec.sMat.opacity = sk; ec.sub.scale.setScalar(ES * (0.85 + 0.15 * eOut(sk)));
+      const ek = eInOut(lin(T0 + 3.3, T0 + 3.8, t));
+      ecWave.mesh.visible = ek > 0; ecWave.mesh.geometry.setDrawRange(0, Math.floor(ek * 300) * 7 * 6);
+      ec.rows.forEach((row, i) => { const k = eOut(lin(T0 + 3.5 + i * 0.07, T0 + 3.72 + i * 0.07, t)); row.m.opacity = k; row.mesh.position.x = row.x0 - 0.35 * (1 - k); });
+      const bk = lin(T0 + 3.95, T0 + 4.2, t); ec.bMat.opacity = clamp01(bk * 3); ec.btnPivot.visible = bk > 0;
+      ec.btnPivot.scale.setScalar(bk > 0 ? ES * (0.5 + 0.5 * eBack(bk)) : 0.001); ec.btnPivot.rotation.y = (1 - eOut(bk)) * -0.2;
+      // needle
+      const np = needleAt(Math.min(t, OVER)); needle.position.copy(np);
+      needle.visible = t < OVER + 0.9;
+      needle.updateMatrixWorld(true);
+      needle.userData.eye.getWorldPosition(tmpA);
+      tmpB.copy(threadTip(Math.min(t, OVER)));
+      const mid = tmpA.clone().lerp(tmpB, 0.5); mid.y = Math.max(tmpB.y, mid.y - 0.25);
+      needleLine.geometry.dispose();
+      needleLine.geometry = new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(tmpA.clone(), mid, tmpB.clone()), 24, 0.008, 5, false);
+      needleLine.visible = needle.visible;
+      // camera
+      const c = cameraAt(t);
+      camera.position.copy(c.pos); camera.lookAt(c.tgt);
+      // window light follows the subject: from behind and to the left of the view, wider for the wide shots
+      const f = c.tgt.clone().sub(c.pos); f.y = 0; f.normalize();
+      const rgt = V3(-f.z, 0, f.x), sc = 1 + 1.7 * c.ov + 0.9 * c.ec;
+      spot.position.copy(c.tgt).addScaledVector(f, 6 * sc).addScaledVector(rgt, -5 * sc).add(V3(0, 13 * sc, 0));
+      spot.target.position.copy(c.tgt); spot.target.updateMatrixWorld();
+      spot.intensity = 5.0 - 1.4 * c.ec; hemi.intensity = 0.55 + 0.15 * c.ov + 0.55 * c.ec;
+      scene.fog.near = 12 + c.ov * 22 * RK + c.ec * 16; scene.fog.far = 34 + c.ov * 50 * RK + c.ec * 40;
+      postMat.uniforms.uMax.value = 18 * (1 - c.ov) * (1 - c.ec) + 4 * c.ov + 1.2 * c.ec;
+      postMat.uniforms.uBand.value = 0.11 + 0.22 * c.ov + 0.4 * c.ec;
+      postMat.uniforms.uVig.value = 1.2 - 0.35 * c.ec;
+      postMat.uniforms.uFocus.value = 0.5;
+      // draw
+      renderer.setRenderTarget(rt); renderer.render(scene, camera);
+      renderer.setRenderTarget(null); renderer.render(postScene, postCam);
+    }
+
+    window.__hf = window.__hf || {};
+    window.__hf.buildReady = window.__hf.buildReady || {};
+    window.__hf.buildReady["nodi-stage"] = build().then(() => renderAt((window.__hfThreeTime || 0) / PACE));
+    window.addEventListener("hf-seek", (e) => renderAt(e.detail.time / PACE));
+  </script>
+</template>
