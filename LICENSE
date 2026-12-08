@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 rasin21
+Copyright (c) 2026 Jeongmin Na (rasin21)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Not covered by this license:
-- templates/fonts/*.ttf — SIL Open Font License 1.1 (see templates/fonts/LICENSES.md).
-- samples/ — the sample video and preview images show the "Nodi" character and
-  456tv brand assets. They are here to demonstrate the skill; all rights reserved.

@@ -1,5 +1,102 @@
 # Stitch Story Reel 🧵
 
+**A Claude Code skill that turns a single topic into a 3D stitched-linen motion video.** One idea goes in; embroidered patches are sewn onto linen one stitch at a time, thread by thread, with a camera travelling across the fabric — planned, built and rendered without leaving the conversation.
+
+<p align="center">
+  <a href="samples/nodi-profile_16x9.mp4"><img src="samples/preview.gif" alt="16:9 sample preview" width="100%"></a>
+</p>
+<p align="center"><b>16:9 sample</b> · 7 items · 21 s · 120 BPM synthesized music → <a href="samples/nodi-profile_16x9.mp4">watch the full video (mp4)</a></p>
+
+## What it produces
+
+- Embroidered patch entrance → stitched title → fabric label "pop" → short hold → the thread leads to the next patch
+- Pull-back camera reveal of every patch joined by a yellow thread wave
+- An end card with a large stitched title, a handwriting subtitle, the item list and a fabric button
+- Length is predictable: `(2 × items + 7) × pace` — 7 items at normal pace is a 21-second video
+
+Anything that settles into 3–8 keywords works: a personal profile, a brand intro, a service overview, a recommendation list, travel spots, a café menu.
+
+| Ratio | Resolution | Layout |
+|---|---|---|
+| 16:9 (YouTube) | 1920×1080 | Patches arranged on a semicircle, camera pans sideways |
+| 9:16 (Reels, Shorts) | 1080×1920 | Patches flow up the fabric, camera pushes forward |
+| 4:5 · 1:1 (Instagram) | 1080×1350 · 1080×1080 | 9:16 layout with an automatic camera distance |
+
+## Highlights
+
+- **Beginner-friendly and conversational.** Three checkpoints — plan, patch images, preview — and the skill handles the rest.
+- **Patch artwork via GPT image first.** Transparent PNGs are generated through a ChatGPT subscription path, with manual upload as the fallback. No API key required.
+- **Music and sound effects are synthesized in code.** No samples, so the audio is free for commercial use and needs no attribution, and every hit lands on the beat.
+- **Pace in one word.** `"pace": "relaxed"` slows the camera, stitching, effects and music together (80 BPM).
+- **Korean titles are stitched by code,** not baked into the images, so the glyphs never break.
+- **Automatic QA.** A snapshot checklist for cropping, overlap and legibility runs before each render.
+
+## Requirements
+
+| Need | Purpose |
+|---|---|
+| [Claude Code](https://claude.com/claude-code) | Runs the skill |
+| Python 3.9+ with `numpy`, `scipy` | Project build, audio synthesis |
+| [ffmpeg](https://ffmpeg.org/) (`ffmpeg`, `ffprobe`) | Image checks, loudness matching |
+| Node.js 22+ | Rendering through the HyperFrames CLI (`npx hyperframes@0.9.79`) |
+| Optional: a GPT image skill + Codex CLI | Automatic patch artwork; otherwise add images made in the ChatGPT web app |
+
+## Install
+
+```bash
+git clone https://github.com/rasin21/stitch-story-reel ~/.claude/skills/stitch-story-reel
+python3 -m pip install --user numpy scipy
+```
+
+On Windows PowerShell:
+
+```powershell
+git clone https://github.com/rasin21/stitch-story-reel "$env:USERPROFILE\.claude\skills\stitch-story-reel"
+python -m pip install --user numpy scipy
+```
+
+The `samples/` folder (about 17 MB) is only for this README and can be deleted without affecting the skill.
+
+## Use
+
+In Claude Code, say what you want:
+
+```text
+Make a stitched-patch video about this: a tour of our neighborhood bakery
+```
+
+```text
+/stitch-story-reel My YouTube channel profile, in 9:16
+```
+
+The skill then works through: intake (topic, items, ratio, end-card copy, mood) → patch plan (checkpoint 1) → patch images (checkpoint 2) → build and QA → 30 fps preview (checkpoint 3) → 60 fps final render.
+
+Settings live in a small `story.json`:
+
+```json
+{
+  "ratio": "16:9",
+  "end_title": "Studio profile.",
+  "end_sub": "Stitch by stitch.",
+  "end_button": "See more",
+  "items": [
+    { "image": "assets/patches/01_ulsan.png", "title": "Ulsan", "label": "Where we work", "tag": "ULSAN · KOREA", "en": "ULSAN" }
+  ],
+  "music": { "mode": "synth", "style": "pop" },
+  "pace": "normal"
+}
+```
+
+## License
+
+MIT for the skill's code and documentation — see [LICENSE](LICENSE). Copyright (c) 2026 Jeongmin Na (rasin21).
+
+Bundled third-party material keeps its own terms: the fonts (Pretendard, Noto Serif KR, Nanum Sonpyeonji Pen) are under the SIL Open Font License 1.1 — see [templates/fonts/LICENSES.md](templates/fonts/LICENSES.md) — and the videos and images in `samples/` contain the Nodi (456tv) character and brand assets and are published for demonstration only.
+
+---
+
+# Stitch Story Reel 🧵
+
 **주제 하나만 주면, 리넨 천 위에 자수 패치가 한 땀씩 꿰매지는 3D 모션 영상을 기획부터 렌더까지 만들어 주는 Claude Code 스킬**
 
 <p align="center">
